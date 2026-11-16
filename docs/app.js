@@ -35,7 +35,7 @@ const pad = n => String(n).padStart(2, '0');
 const fmtDate = ts => { const d = new Date(ts); return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}.`; };
 const fmtShort = ts => { const d = new Date(ts); return `${pad(d.getMonth() + 1)}.${pad(d.getDate())}`; };
 const fmtT = ts => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const fmtDow = ts => DAYS[(new Date(ts).getDay() + 6) % 7];
+const fmtDow = ts => WEEKDAYS[(new Date(ts).getDay() + 6) % 7]; // 기록 날짜는 실제 요일로 표시
 const fmtClock = ms => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600); return (h ? h + ':' : '') + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60); };
 const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? 0 : n; };
 const kgText = n => (Math.round(n * 100) / 100).toString();
@@ -83,13 +83,13 @@ const DB = {
 
 // ───────────────────────── 상태
 let S, P = {}; // S: 앱 데이터, P: 사진(id → dataURL)
-const U = { tab: 'plan', day: todayIdx(), edit: false, stack: [], sheet: null, libPart: '전체', libQ: '', memoPos: {} };
-const MIG = 11; // 데이터 형식 버전 (11: 메모 여러 개, 운동 표시 옵션, 화~토 기본 플랜, 휴식 50초)
+const U = { tab: 'plan', day: todayIdx() < DAYS.length ? todayIdx() : 0, edit: false, stack: [], sheet: null, libPart: '전체', libQ: '', memoPos: {} };
+const MIG = 12; // 데이터 형식 버전 (11: 메모 여러 개·운동 표시 옵션·휴식 50초, 12: 1~6일차 플랜·코치 메모·새 운동·일요일 탭 제거)
 const REST_DEFAULT = 50;
 
 const planItems = d => d.items.map(([exId, sets, kg, reps]) => ({ uid: uid(), exId, sets, kg, reps }));
 function initState() {
-  const exercises = DEFAULT_EXERCISES.map(e => ({ ...e, memos: [], photos: [] }));
+  const exercises = DEFAULT_EXERCISES.map(e => ({ ...e, memos: [...(DEFAULT_MEMOS[e.id] || [])], photos: [] }));
   const plan = DEFAULT_PLANS.map(d => ({ title: d.title, items: planItems(d) }));
   return { v: 1, exercises, plan, logs: [], active: null, settings: { rest: REST_DEFAULT }, mig: MIG };
 }
@@ -167,12 +167,6 @@ const maxReps = e => e.sets.reduce((m, s) => Math.max(m, num(s.reps)), 0);
 const backBtn = '<button class="icon-btn" data-a="back" aria-label="뒤로" style="font-size:30px">‹</button>';
 const spacer = '<span class="icon-btn"></span>';
 const topbar = (l, title, r) => `<div class="topbar">${l || spacer}<h1>${esc(title)}</h1>${r || spacer}</div>`;
-function thumb(ex) {
-  const pid = ex && ex.photos && ex.photos[0];
-  const act = ex ? `data-a="thumbPick" data-id="${esc(ex.id)}"` : '';
-  if (pid && P[pid]) return `<div class="thumb" ${act}><img src="${P[pid]}" alt=""></div>`;
-  return `<div class="thumb" ${act}>${esc(ex ? ex.part : '?')}<span class="cam">📷</span></div>`;
-}
 
 function authView() {
   if (AUTH.status === 'loading' || (AUTH.status === 'in' && !ready())) {
@@ -234,7 +228,7 @@ function planView() {
       ? `<div class="ctl"><button data-a="up" data-i="${i}">▲</button><button data-a="down" data-i="${i}">▼</button></div><button class="icon-btn" style="color:var(--danger)" data-a="delItem" data-i="${i}">✕</button>`
       : `<button class="icon-btn" data-a="itemMenu" data-i="${i}" aria-label="수정">⋯</button>`;
     return `<div class="item">
-      <div data-a="openEx" data-id="${esc(it.exId)}" style="display:contents">${thumb(ex)}
+      <div data-a="openEx" data-id="${esc(it.exId)}" style="display:contents">
         <div class="body"><div class="name">${esc(exName(it.exId))}</div>
           <div class="sub">${itemText(it, ex)}</div>
           ${ex && ex.memos.length ? `<div class="memo">📝 ${esc(ex.memos[0])}${ex.memos.length > 1 ? ` (+${ex.memos.length - 1})` : ''}</div>` : ''}</div></div>${ctl}</div>`;
@@ -246,7 +240,7 @@ function planView() {
     <div class="row" style="margin-top:10px"><button class="btn" data-a="wCancel">운동 취소</button><button class="btn primary" data-a="resume">이어하기</button></div></div>` : '';
   const btn = d.items.length || act
     ? `<button class="fab" data-a="${act ? 'resume' : 'start'}">${act ? '운동 이어하기' : '시작하기'}</button>` : '';
-  return `${topbar('', `${DAYS[U.day]}요일 플랜`, '')}
+  return `${topbar('', `${DAYS[U.day]} 플랜`, '')}
   <div class="days">${DAYS.map((x, i) => `<button class="${i === U.day ? 'on' : ''} ${i === today ? 'today' : ''}" data-a="day" data-v="${i}">${x}</button>`).join('')}</div>
   <div class="scroll" data-k="plan${U.day}">${banner}
     <input id="dayTitle" value="${esc(d.title)}" placeholder="이 날의 부위 (예: 등, 이두)" style="margin:6px 0 4px">
@@ -282,10 +276,6 @@ function exGuide(ex, s) {
   const ol = a => `<ol>${(a || []).map(x => `<li>${esc(x)}</li>`).join('')}</ol>`;
   const chips = [['eq', '기구 사용법'], ['memo', '내 메모'], ['guide', '운동 가이드']]
     .map(([k, t]) => `<button class="chip ${sub === k ? 'on' : ''}" data-a="exSub" data-v="${k}">${t}</button>`).join('');
-  const photos = (ex.photos || []).filter(p => P[p]).map(p => `<div style="position:relative"><img class="photo" src="${P[p]}" alt="">
-      <div style="position:absolute;right:8px;top:22px;display:flex;gap:6px">
-      ${p === ex.photos[0] ? '<span class="chip" style="background:#000a;color:var(--accent)">대표</span>' : `<button class="chip" style="background:#000a" data-a="photoMain" data-p="${p}">대표로</button>`}
-      <button class="chip" style="background:#000a" data-a="photoDel" data-p="${p}">삭제</button></div></div>`).join('');
   let body = '';
   if (sub === 'eq') body = `<h2>기구 사용법</h2>${(gd.eq || []).length ? ol(gd.eq) : '<div class="hint">작성된 내용이 없습니다. 우측 상단 ✎에서 입력하세요.</div>'}`;
   else if (sub === 'memo') body = `<h2>내 메모</h2>
@@ -294,9 +284,7 @@ function exGuide(ex, s) {
       <div class="hint" style="margin-top:8px">메모는 여러 개 적을 수 있고, 운동 진행 화면에서 옆으로 넘겨 하나씩 볼 수 있습니다. 플랜 목록에는 첫 번째 메모가 표시됩니다.</div>`;
   else body = `<h2>운동 가이드</h2><h3>시작 자세</h3>${ol(gd.start)}<h3>운동 동작</h3>${ol(gd.motion)}
       <h3>호흡법</h3><div style="line-height:1.7;color:#dfe1e5">${esc(gd.breath || '-')}</div><h3>주의사항</h3>${ol(gd.caution)}`;
-  return `<div class="chips" style="margin-top:12px">${chips}</div>${body}
-    <h2 style="font-size:18px">예시 사진</h2>${photos || '<div class="hint">첨부한 사진이 없습니다.</div>'}
-    <label class="btn block" style="margin-top:12px;cursor:pointer">📷 사진 추가<input type="file" accept="image/*" id="photoIn" data-id="${esc(ex.id)}" style="display:none"></label>`;
+  return `<div class="chips" style="margin-top:12px">${chips}</div>${body}`;
 }
 
 // 간단한 꺾은선 그래프(SVG)
@@ -325,7 +313,7 @@ function chart(pts, unit) {
 function startWorkout() {
   const d = S.plan[U.day]; if (!d.items.length) return;
   S.active = {
-    start: Date.now(), day: U.day, title: d.title || `${DAYS[U.day]}요일 운동`, restEnd: null, ci: 0, si: 0,
+    start: Date.now(), day: U.day, title: d.title || `${DAYS[U.day]} 운동`, restEnd: null, ci: 0, si: 0,
     entries: d.items.map(it => ({ exId: it.exId, sets: Array.from({ length: it.sets }, () => ({ kg: it.kg, reps: it.reps, done: false })) })),
   };
   save(); U.stack.push({ t: 'workout' }); render();
@@ -389,11 +377,8 @@ function workoutView() {
       <div class="wk-bottom"><button class="b-done" data-a="wFinish">운동 종료하고 저장</button></div>`;
   }
   const e = a.entries[a.ci], ex = exById(e.exId), resting = !!a.restEnd;
-  const pid = ex && ex.photos && ex.photos[0];
-  const img = pid && P[pid] ? `<img src="${P[pid]}" alt="">` : `<div class="ph">${esc(ex ? ex.part : '?')}<br><small>📷 탭해서 사진 추가</small></div>`;
   return head + `<div class="wk">
       <div class="wk-title">${esc(exName(e.exId))}</div>${ex ? `<span class="wk-tag">${esc(ex.part)}</span>` : ''}
-      <div class="wk-img" ${ex ? `data-a="thumbPick" data-id="${esc(ex.id)}"` : ''}>${img}</div>
       ${ex ? memoCarousel(ex) : ''}
       ${ex ? `<div class="wk-tabs"><button data-a="anaOpen" data-id="${esc(ex.id)}">📊 기록 및 분석</button><button data-a="cautOpen" data-id="${esc(ex.id)}">⚠️ 주의사항</button></div>` : ''}
       ${setRows(a, e, ex)}
@@ -533,7 +518,7 @@ function sessView(s) {
 function libList() {
   const q = U.libQ.trim().toLowerCase();
   const list = S.exercises.filter(e => (U.libPart === '전체' || e.part === U.libPart) && (!q || e.name.toLowerCase().includes(q)));
-  return list.map(e => `<div class="item" data-a="openEx" data-id="${esc(e.id)}">${thumb(e)}<div class="body"><div class="name">${esc(e.name)}</div>
+  return list.map(e => `<div class="item" data-a="openEx" data-id="${esc(e.id)}"><div class="body"><div class="name">${esc(e.name)}</div>
     <div class="sub">${esc(e.part)}${e.memos.length ? ` · 📝 메모 ${e.memos.length}개` : ''}</div></div><span style="color:var(--sub)">›</span></div>`).join('') || '<div class="empty">검색 결과가 없습니다.</div>';
 }
 function libView() {
@@ -565,11 +550,11 @@ function settingsView() {
     <div class="card"><div style="font-weight:700;margin-bottom:6px">기본 가이드 복원</div>
       <div class="hint">기본 운동 목록에서 빠진 항목을 다시 추가합니다. 수정한 가이드·메모는 유지됩니다.</div>
       <button class="btn block" style="margin-top:10px" data-a="restoreDefaults">복원</button></div>
-    <div class="card"><div style="font-weight:700;margin-bottom:6px">화~토 기본 플랜 다시 적용</div>
-      <div class="hint">참고 앱 기준의 요일별 운동 계획을 다시 넣습니다. 지금 입력된 화~토요일 플랜은 <b>모두 덮어씁니다</b>. (월요일·일요일은 그대로)</div>
+    <div class="card"><div style="font-weight:700;margin-bottom:6px">1~6일차 기본 플랜 다시 적용</div>
+      <div class="hint">참고 앱 기준의 1~6일차 운동 계획(세트·무게·횟수)을 다시 넣습니다. 지금 입력된 1~6일차 플랜은 <b>모두 덮어씁니다</b>.</div>
       <button class="btn block" style="margin-top:10px" data-a="applyPlans">덮어쓰기</button></div>
     <button class="btn danger block" style="margin-top:18px" data-a="reset">모든 데이터 초기화</button>
-    <div class="hint" style="text-align:center;margin-top:16px">운동기록 · 빌드 v12 · 개인용</div><div class="pad-bottom" style="height:30px"></div></div>`;
+    <div class="hint" style="text-align:center;margin-top:16px">운동기록 · 빌드 v13 · 개인용</div><div class="pad-bottom" style="height:30px"></div></div>`;
 }
 
 // ───────────────────────── 시트(모달)
@@ -700,13 +685,6 @@ document.addEventListener('click', ev => {
     case 'exTab': topEx().tab = v; break;
     case 'exSub': topEx().sub = v; break;
     case 'exMetric': topEx().metric = v; break;
-    case 'photoDel': {
-      const ex = exById(topEx().id);
-      if (confirm('이 사진을 삭제할까요?')) { ex.photos = ex.photos.filter(p => p !== el.dataset.p); delete P[el.dataset.p]; removePhoto(el.dataset.p); save(); }
-      break;
-    }
-    case 'thumbPick': thumbInput.dataset.id = id; thumbInput.value = ''; thumbInput.click(); return;
-    case 'photoMain': { const ex = exById(topEx().id); ex.photos = [el.dataset.p, ...ex.photos.filter(x => x !== el.dataset.p)]; save(); break; }
     case 'libPart': U.libPart = v; break;
     case 'start': startWorkout(); return;
     case 'resume': U.stack.push({ t: 'workout' }); break;
@@ -740,9 +718,9 @@ document.addEventListener('click', ev => {
     case 'restAdj': S.active.restEnd = Math.max(Date.now() + 1000, S.active.restEnd + (+v) * 1000); save(); break;
     case 'restSkip': endRest(S.active); save(); break;
     case 'applyPlans':
-      if (confirm('화~토요일 플랜을 기본 플랜으로 덮어씁니다. 지금 입력된 화~토 플랜은 사라집니다. 계속할까요?')) {
-        for (let k = 1; k <= 5; k++) S.plan[k] = { title: DEFAULT_PLANS[k].title, items: planItems(DEFAULT_PLANS[k]) };
-        const miss = ensureDefaultExercises(S); save(); toast(`화~토 플랜을 적용했습니다${miss ? ` (운동 ${miss}개 추가)` : ''}`);
+      if (confirm('1~6일차 플랜을 기본 플랜으로 덮어씁니다. 지금 입력된 플랜은 사라집니다. 계속할까요?')) {
+        S.plan = DEFAULT_PLANS.map(d => ({ title: d.title, items: planItems(d) }));
+        const miss = ensureDefaultExercises(S); save(); toast(`1~6일차 플랜을 적용했습니다${miss ? ` (운동 ${miss}개 추가)` : ''}`);
       }
       break;
     case 'sess': U.stack.push({ t: 'sess', id }); break;
@@ -793,21 +771,7 @@ document.addEventListener('input', ev => {
 document.addEventListener('change', async ev => {
   if (!ready()) return;
   const t = ev.target;
-  if (t.id === 'photoIn' && t.files[0]) {
-    try {
-      const url = await resizeImage(t.files[0]); const pid = 'p-' + uid(); P[pid] = url; savePhoto(pid, url);
-      const ex = exById(t.dataset.id); ex.photos = ex.photos || []; ex.photos.push(pid); save(); render(); toast('사진을 추가했습니다');
-    } catch (e) { toast('사진을 불러오지 못했습니다'); }
-  } else if (t.id === 'importIn' && t.files[0]) importData(t.files[0]);
-});
-const thumbInput = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
-thumbInput.style.display = 'none'; document.body.appendChild(thumbInput);
-thumbInput.addEventListener('change', async () => {
-  const f = thumbInput.files[0]; const ex = ready() && exById(thumbInput.dataset.id); if (!f || !ex) return;
-  try {
-    const url = await resizeImage(f); const pid = 'p-' + uid(); P[pid] = url; savePhoto(pid, url);
-    ex.photos = [pid, ...(ex.photos || [])]; save(); render(); toast('대표 사진으로 설정했습니다');
-  } catch (e) { toast('사진을 불러오지 못했습니다'); }
+  if (t.id === 'importIn' && t.files[0]) importData(t.files[0]);
 });
 function resizeImage(file, max = 900) {
   return new Promise((res, rej) => {
@@ -860,13 +824,26 @@ function ensureDefaultExercises(s) {
   });
   return n;
 }
-// 데이터 형식 이전 (한 번만 실행). 사용자가 이미 입력한 요일 플랜은 건드리지 않습니다.
+// 데이터 형식 이전 (한 번만 실행)
 function migrate(s) {
-  if ((s.mig || 0) >= MIG) return;
-  ensureDefaultExercises(s);
-  if (s.settings.rest === 90) s.settings.rest = REST_DEFAULT; // 옛 기본값(90초)이면 50초로
-  DEFAULT_PLANS.forEach((d, k) => { const p = s.plan[k]; if (p && d.items.length && !p.items.length && !p.title) { p.title = d.title; p.items = planItems(d); } }); // 비어 있는 요일만
-  const ic = s.plan[0].items.find(x => x.exId === 'incline-db-curl'); if (ic && ic.sets === 3 && ic.kg === 6 && ic.reps === 10) ic.reps = 12; // 확인되지 않았던 임의 값 보정
+  const from = s.mig || 0;
+  if (from >= MIG) return;
+  ensureDefaultExercises(s); // 새 운동 추가, 이름 변경, 표시 옵션
+  if (from < 11) {
+    if (s.settings.rest === 90) s.settings.rest = REST_DEFAULT; // 옛 기본값(90초)이면 50초로
+    DEFAULT_PLANS.forEach((d, k) => { const p = s.plan[k]; if (p && d.items.length && !p.items.length && !p.title) { p.title = d.title; p.items = planItems(d); } }); // 비어 있는 요일만
+  }
+  if (from < 12) {
+    // 펙 플라이·케이블 푸쉬다운은 kg 기준으로 정정 (예전 lbs 표시 옵션 제거)
+    ['pec-deck-fly', 'triceps-pushdown'].forEach(id => { const e = s.exercises.find(x => x.id === id); if (e && e.unit === 'lb') delete e.unit; });
+    // 1~6일차 플랜을 참고 앱 스크린샷 기준으로 교체 (일요일 탭 제거). 진행 중이던 운동은 그대로 둡니다.
+    s.plan = DEFAULT_PLANS.map(d => ({ title: d.title, items: planItems(d) }));
+    // 코치 메모 추가: 이미 같은 내용이 있으면 건너뛰고, 직접 쓴 메모는 그대로 둡니다.
+    Object.keys(DEFAULT_MEMOS).forEach(id => {
+      const e = s.exercises.find(x => x.id === id); if (!e) return;
+      DEFAULT_MEMOS[id].forEach(m => { if (!e.memos.includes(m)) e.memos.push(m); });
+    });
+  }
   s.mig = MIG;
 }
 function normalizeState(s) {
