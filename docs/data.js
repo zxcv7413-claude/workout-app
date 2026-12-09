@@ -291,6 +291,14 @@ const DEFAULT_EXERCISES = [
     '내릴 때 들이쉬고, 올릴 때 내쉬세요.',
     ['팔꿈치가 벌어지지 않게 하세요.', '바가 이마 위로 내려오므로 반드시 가볍게 시작하고 보조자를 두세요.']) },
 
+  // ───── 코어 운동 (인터벌 타이머: 30초 운동 → 10초 휴식 → … 4번 운동 = 1세트)
+  { id: 'core-interval', name: '코어 운동', part: '코어', guide: g(
+    [],
+    [],
+    ['30초 동안 운동하고 10초 쉬는 것을 반복합니다.', '30초 운동을 4번 하면 1세트입니다. (마지막 운동 뒤에는 휴식 없이 끝납니다.)'],
+    '',
+    []) },
+
 ];
 
 // 표시 옵션: db = 덤벨 두 개(화면에 '덤벨 한 개당', 볼륨 ×2), unit = 'lb'(파운드 단위), mode = 'time'(초 단위 운동), bw = 맨몸(무게 입력 없음)
@@ -298,7 +306,7 @@ const EX_FLAGS = {
   'incline-db-press': { db: true }, 'incline-db-row': { db: true }, 'db-biceps-curl': { db: true }, 'db-hammer-curl': { db: true },
   'incline-db-curl': { db: true }, 'db-shoulder-press': { db: true }, 'side-lateral-raise': { db: true }, 'db-wrist-curl': { db: true },
   'hip-abduction': { unit: 'lb' }, 'hip-adduction': { unit: 'lb' }, // 힙 어브덕션·어덕션만 lbs (펙 플라이·케이블 푸쉬다운은 kg 기준으로 정정)
-  'plank': { mode: 'time', bw: true }, 'leg-raise': { bw: true }, 'crunch': { bw: true }, 'push-up': { bw: true },
+  'plank': { mode: 'time', bw: true }, 'core-interval': { mode: 'time', bw: true, iv: { work: 30, rest: 10, rounds: 4 } }, 'leg-raise': { bw: true }, 'crunch': { bw: true }, 'push-up': { bw: true },
 };
 DEFAULT_EXERCISES.forEach(e => Object.assign(e, EX_FLAGS[e.id] || {}));
 // 참고 앱의 이름에 맞춘 이름 변경 (사용자가 직접 바꾸지 않은 경우에만 적용)
@@ -326,7 +334,7 @@ const DEFAULT_PLANS = [
   { title: '등, 이두', items: BACK_BICEPS },
   { title: '다리, 코어, 어깨', items: [
     ['leg-press', 4, 75, 12], ['leg-extension', 3, 36, 13], ['leg-curl', 3, 35, 14], ['hip-abduction', 3, 115, 8],
-    ['db-shoulder-press', 4, 6, 14], ['side-lateral-raise', 3, 7, 8], ['leg-raise', 3, 0, 15]] },
+    ['db-shoulder-press', 4, 6, 14], ['side-lateral-raise', 3, 7, 8], ['leg-raise', 3, 0, 15], ['core-interval', 2, 0, 120]] },
   { title: '가슴, 삼두', items: [
     ['incline-db-press', 3, 12, 8], ['pec-deck-fly', 3, 40, 12], ['chest-press-machine', 3, 73, 10], ['assisted-dips', 3, 30, 10],
     ['triceps-ext-machine', 3, 27, 10], ['triceps-pushdown-machine', 3, 40, 10], ['triceps-pushdown', 3, 42, 10],
@@ -335,7 +343,7 @@ const DEFAULT_PLANS = [
     ['db-shoulder-press', 4, 6, 14], ['side-lateral-raise', 3, 7, 8]] },
   { title: '다리, 코어', items: [
     ['leg-extension', 3, 32, 15], ['leg-press', 3, 75, 10], ['leg-curl', 3, 36, 13], ['hip-adduction', 3, 130, 8],
-    ['leg-raise', 3, 0, 14]] },
+    ['leg-raise', 3, 0, 14], ['core-interval', 2, 0, 120]] },
   { title: '가슴, 삼두, 어깨', items: [
     ['incline-db-press', 3, 10, 12], ['chest-press-machine', 3, 55, 10], ['pec-deck-fly', 3, 38.6, 8], ['assisted-dips', 3, 30, 8],
     ['triceps-ext-machine', 3, 30, 10], ['triceps-pushdown-machine', 3, 40, 8], ['lying-barbell-triceps-ext', 3, 15, 12],

@@ -196,3 +196,19 @@ label.chk input { width: 20px; height: 20px; flex: none; }
 .srow .ubtn { border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; font-size: 13px; color: var(--accent); background: var(--card2); white-space: nowrap; }
 .srow .fld.wf { flex-wrap: nowrap; }
 .srow .ubtn:active { opacity: .7; }
+
+/* 인터벌 타이머 (코어 운동) */
+.ivp { flex: none; margin-top: 12px; border-radius: 18px; padding: 16px; text-align: center; background: var(--card2); border: 1px solid var(--line); }
+.ivp .ivk { font-size: 15px; color: var(--sub); font-weight: 700; }
+.ivp .ivs { font-size: 13px; color: var(--sub); margin: 4px 0 12px; }
+.ivp .ivt { font-size: 88px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.ivp.work { background: var(--accent-d); border-color: var(--accent); }
+.ivp.work .ivk, .ivp.work .ivt { color: var(--accent); }
+.ivp.rest { background: #3a2a12; border-color: #f3b25e; }
+.ivp.rest .ivk, .ivp.rest .ivt { color: #f3b25e; }
+.ivd { display: flex; gap: 5px; justify-content: center; margin-top: 12px; }
+.ivd i { width: 26px; height: 6px; border-radius: 3px; background: var(--line); }
+.ivd i.rest { width: 12px; }
+.ivd i.on { background: var(--sub); }
+.ivd i.cur { background: var(--accent); }
+.ivp.rest .ivd i.cur { background: #f3b25e; }

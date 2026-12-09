@@ -50,6 +50,15 @@ const entryCode = e => (e && e.unit === 'lb' ? 'lb' : 'kg');         // 기록 �
 const toUnit = (v, from, to) => { const n = num(v); if (from === to) return n; return Math.round((to === 'lb' ? n / LB : n * LB) * 10) / 10; };
 const isTime = ex => !!(ex && ex.mode === 'time'); // 초 단위 운동(플랭크 등)
 const isBw = ex => !!(ex && (ex.bw || ex.mode === 'time')); // 무게를 입력하지 않는 운동
+// ── 인터벌 운동(코어 운동): 운동 N초 → 휴식 M초 를 R번 (마지막 운동 뒤엔 휴식 없음) = 1세트
+const isIv = ex => !!(ex && ex.iv);
+const ivCfg = ex => { const v = (ex && ex.iv) || {}; return { work: Math.max(1, Math.round(num(v.work)) || 30), rest: Math.max(0, Math.round(num(v.rest))), rounds: Math.max(1, Math.round(num(v.rounds)) || 4) }; };
+const ivWorkSec = c => c.work * c.rounds;
+const ivSegs = c => { const out = []; for (let r = 1; r <= c.rounds; r++) { out.push({ k: 'work', d: c.work, r }); if (r < c.rounds && c.rest > 0) out.push({ k: 'rest', d: c.rest, r }); } return out; };
+const ivTotalSec = c => ivSegs(c).reduce((t, g) => t + g.d, 0);
+const ivText = c => `${c.work}초 운동 · ${c.rest}초 휴식 × ${c.rounds}`;
+const fmtDur = sec => { const m = Math.floor(sec / 60), r = sec % 60; return m ? (r ? `${m}분 ${r}초` : `${m}분`) : `${r}초`; };
+const cloneEx = (d, memos) => { const c = { ...d, memos: memos || [], photos: [] }; if (d.iv) c.iv = { ...d.iv }; return c; };
 function toast(msg) {
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
   setTimeout(() => t.remove(), 1800);
@@ -88,12 +97,12 @@ const DB = {
 // ───────────────────────── 상태
 let S, P = {}; // S: 앱 데이터, P: 사진(id → dataURL)
 const U = { tab: 'plan', day: todayIdx() < DAYS.length ? todayIdx() : 0, edit: false, stack: [], sheet: null, libPart: '전체', libQ: '', memoPos: {} };
-const MIG = 12; // 데이터 형식 버전 (11: 메모 여러 개·운동 표시 옵션·휴식 50초, 12: 1~6일차 플랜·코치 메모·새 운동·일요일 탭 제거)
+const MIG = 13; // 데이터 형식 버전 (13: 코어 운동(인터벌) 추가, 11: 메모 여러 개·운동 표시 옵션·휴식 50초, 12: 1~6일차 플랜·코치 메모·새 운동·일요일 탭 제거)
 const REST_DEFAULT = 50;
 
 const planItems = d => d.items.map(([exId, sets, kg, reps]) => ({ uid: uid(), exId, sets, kg, reps }));
 function initState() {
-  const exercises = DEFAULT_EXERCISES.map(e => ({ ...e, memos: [...(DEFAULT_MEMOS[e.id] || [])], photos: [] }));
+  const exercises = DEFAULT_EXERCISES.map(e => cloneEx(e, [...(DEFAULT_MEMOS[e.id] || [])]));
   const plan = DEFAULT_PLANS.map(d => ({ title: d.title, items: planItems(d) }));
   return { v: 1, exercises, plan, logs: [], active: null, settings: { rest: REST_DEFAULT }, mig: MIG };
 }
@@ -122,7 +131,7 @@ async function replaceAll(newS, newP) {
   // 오프라인이어도 쓰기는 대기열에 쌓였다가 연결되면 반영됩니다.
   for (let i = 0; i < ops.length; i += 400) { const b = writeBatch(fs); ops.slice(i, i + 400).forEach(f => f(b)); b.commit().catch(fail); }
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); else tick(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); else { tick(); if (S && S.active && S.active.iv) keepAwake(true); } });
 window.addEventListener('pagehide', flush);
 
 const exById = id => S.exercises.find(e => e.id === id);
@@ -148,11 +157,12 @@ function setLine(st, e) {
 }
 // 플랜 항목 한 줄 (예: 4세트 X 75kg X 8회 / 3세트 X 00:00:40)
 function itemText(it, ex) {
+  if (isIv(ex)) return `${it.sets}세트 X ${ivText(ivCfg(ex))}`;
   if (isTime(ex)) return `${it.sets}세트 X ${hms(it.reps)}`;
   if (isBw(ex)) return `${it.sets}세트 X ${it.reps}회`;
   return `${it.sets}세트 X ${kgText(it.kg)}${unitOf(ex)} X ${it.reps}회`;
 }
-const estMin = items => Math.round(items.reduce((a, i) => a + i.sets * (40 + S.settings.rest), 0) / 60);
+const estMin = items => Math.round(items.reduce((a, i) => { const ex = exById(i.exId); return a + i.sets * ((isIv(ex) ? ivTotalSec(ivCfg(ex)) : 40) + S.settings.rest); }, 0) / 60);
 // 무게 한 개(플랜 항목·진행 중 세트)를 환산. 환산 직후 원래 단위로 되돌리면(값을 고치지 않았다면) 반올림 오차 없이 원래 값으로 복원합니다.
 function convWeight(o, from, to) {
   const alt = o.kgAlt;
@@ -174,6 +184,7 @@ function setExUnit(exId, to, convert) {
   return true;
 }
 function defaultsFor(exId) {
+  { const x = exById(exId); if (isIv(x)) return { sets: 2, kg: 0, reps: ivWorkSec(ivCfg(x)) }; }
   const l = logsFor(exId)[0];
   if (l) { const s = l.entry.sets[l.entry.sets.length - 1]; return { sets: l.entry.sets.length, kg: toUnit(s.kg, entryCode(l.entry), exUnit(exById(exId))), reps: s.reps }; }
   return { sets: 3, kg: 0, reps: isTime(exById(exId)) ? 40 : 10 };
@@ -338,13 +349,18 @@ function startWorkout() {
   const d = S.plan[U.day]; if (!d.items.length) return;
   S.active = {
     start: Date.now(), day: U.day, title: d.title || `${DAYS[U.day]} 운동`, restEnd: null, ci: 0, si: 0,
-    entries: d.items.map(it => ({ exId: it.exId, sets: Array.from({ length: it.sets }, () => ({ kg: it.kg, reps: it.reps, done: false })) })),
+    entries: d.items.map(it => { const x = exById(it.exId); const reps = isIv(x) ? ivWorkSec(ivCfg(x)) : it.reps; return { exId: it.exId, sets: Array.from({ length: it.sets }, () => ({ kg: it.kg, reps, done: false })) }; }),
   };
   save(); U.stack.push({ t: 'workout' }); render();
 }
 // a.ci = 지금 운동, a.si = 지금 세트. 모든 운동을 마치면 a.ci === entries.length 입니다.
 const firstUndone = e => { const k = e.sets.findIndex(s => !s.done); return k < 0 ? e.sets.length - 1 : k; };
-function gotoEx(a, ci) { a.restEnd = null; a.ci = Math.max(0, Math.min(a.entries.length - 1, ci)); a.si = firstUndone(a.entries[a.ci]); }
+function doneSet(a) { // 지금 세트를 완료 처리: 마지막 세트가 아니면 휴식 시작, 마지막이면 다음 운동으로
+  const e = a.entries[a.ci]; if (!e) return;
+  e.sets[a.si].done = true;
+  if (a.si < e.sets.length - 1) a.restEnd = Date.now() + S.settings.rest * 1000; else advance(a);
+}
+function gotoEx(a, ci) { a.restEnd = null; a.iv = null; a.ci = Math.max(0, Math.min(a.entries.length - 1, ci)); a.si = firstUndone(a.entries[a.ci]); }
 function advance(a) { // 마친 세트 다음으로: 다음 세트 → 다음 운동 → (끝)
   const e = a.entries[a.ci];
   if (a.si < e.sets.length - 1) a.si++;
@@ -366,8 +382,25 @@ function memoCarousel(ex) {
   const dots = ms.length > 1 ? ms.map((_, i) => `<span class="${i === pos ? 'on' : ''}"></span>`).join('') : '';
   return `<div class="memos" data-id="${esc(ex.id)}">${slides}</div><div class="dots">${dots}<button data-a="memoAdd" data-id="${esc(ex.id)}">＋ 메모</button></div>`;
 }
+// 인터벌 운동 패널: 시작 버튼 / 진행 중(운동·휴식 카운트다운)
+function ivPanel(a, ex) {
+  const c = ivCfg(ex), mine = a.iv && a.iv.ci === a.ci && a.iv.si === a.si, st = mine ? ivState(a) : null;
+  if (st && !st.done) {
+    const k = st.seg.k;
+    return `<div class="ivp ${k}"><div class="ivk">${k === 'work' ? `운동 ${st.seg.r}/${c.rounds}` : '휴식'}</div><div class="ivt" id="ivTm">${Math.ceil(st.left)}</div>
+      <div class="ivd">${st.segs.map((g, i) => `<i class="${g.k} ${i < st.i ? 'on' : i === st.i ? 'cur' : ''}"></i>`).join('')}</div></div>`;
+  }
+  if (a.restEnd) return ''; // 세트 사이 휴식 중에는 아래 휴식 패널이 보입니다
+  return `<div class="ivp idle"><div class="ivk">${esc(ivText(c))}</div><div class="ivs">1세트 = ${fmtDur(ivTotalSec(c))}</div>
+    <button class="btn primary block" data-a="ivStart">▶ ${a.si + 1}세트 시작</button></div>`;
+}
 function setRows(a, e, ex) {
   const unit = unitOf(ex), time = isTime(ex), bw = isBw(ex);
+  if (isIv(ex)) { // 인터벌 운동은 입력칸 없이 세트 요약만 보여줍니다
+    const sum = `${ivText(ivCfg(ex))} (${fmtDur(ivTotalSec(ivCfg(ex)))})`;
+    return e.sets.map((s, i) => { const cur = i === a.si;
+      return `<div class="srow ${cur ? 'cur' : ''} ${s.done ? 'done' : ''}" ${cur ? '' : `data-a="wPick" data-s="${i}"`}><span class="sn">${i + 1}세트</span><span class="sv sm">${esc(sum)}</span></div>`; }).join('');
+  }
   return e.sets.map((s, i) => {
     const cur = i === a.si, p = prevSet(e.exId, i);
     const cls = `srow ${cur ? 'cur' : ''} ${s.done ? 'done' : ''}`;
@@ -406,23 +439,59 @@ function workoutView() {
       <div class="wk-title">${esc(exName(e.exId))}</div>${ex ? `<span class="wk-tag">${esc(ex.part)}</span>` : ''}
       ${ex ? memoCarousel(ex) : ''}
       ${ex ? `<div class="wk-tabs"><button data-a="anaOpen" data-id="${esc(ex.id)}">📊 기록 및 분석</button><button data-a="cautOpen" data-id="${esc(ex.id)}">⚠️ 주의사항</button></div>` : ''}
+      ${isIv(ex) ? ivPanel(a, ex) : ''}
       ${setRows(a, e, ex)}
       ${resting ? `<div class="restpanel"><span style="font-size:13px">휴식</span><span class="tm" id="restTm">${fmtClock(a.restEnd - Date.now())}</span><button data-a="restAdj" data-v="-10">-10초</button><button data-a="restAdj" data-v="10">+10초</button></div>` : ''}
       <button class="btn danger block" style="margin:14px 0 8px;opacity:.85" data-a="wCancel">운동 취소 (기록하지 않음)</button></div>
-    <div class="wk-bottom">${resting ? '<button class="b-rest" data-a="restSkip">휴식 건너뛰기</button><button class="b-done" disabled>휴식 중…</button>'
+    <div class="wk-bottom">${a.iv && a.iv.ci === a.ci && isIv(ex) ? '<button class="b-rest" data-a="ivStop">중지</button><button class="b-done" disabled>진행 중…</button>'
+      : resting ? '<button class="b-rest" data-a="restSkip">휴식 건너뛰기</button><button class="b-done" disabled>휴식 중…</button>'
       : '<button class="b-rest" data-a="wRest">휴식 타이머</button><button class="b-done" data-a="wSetDone">세트 완료</button>'}</div>`;
 }
 let actx = null;
-function beep() {
+function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (er) { /* ignore */ } }
+let wake = null; // 인터벌 중에는 화면이 꺼지지 않게 합니다(지원하는 기기만)
+async function keepAwake(on) {
+  try {
+    if (on) { if (!wake && navigator.wakeLock) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } }
+    else if (wake) { await wake.release(); wake = null; }
+  } catch (e) { wake = null; }
+}
+function beep(freq = 880, n = 3) {
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.25, 0.5].forEach(t => { const o = actx.createOscillator(), g = actx.createGain(); o.connect(g); g.connect(actx.destination);
-      o.frequency.value = 880; g.gain.value = 0.15; o.start(actx.currentTime + t); o.stop(actx.currentTime + t + 0.15); });
+    Array.from({ length: n }, (_, i) => i * 0.25).forEach(t => { const o = actx.createOscillator(), g = actx.createGain(); o.connect(g); g.connect(actx.destination);
+      o.frequency.value = freq; g.gain.value = 0.15; o.start(actx.currentTime + t); o.stop(actx.currentTime + t + 0.15); });
   } catch (e) { /* 소리 불가 시 무시 */ }
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
 }
+// 인터벌 진행 위치: 시작 시각 기준으로 계산하므로 화면이 꺼졌다 켜져도 맞습니다.
+function ivState(a) {
+  const iv = a.iv; if (!iv) return null;
+  const ex = exById(a.entries[iv.ci] && a.entries[iv.ci].exId); if (!isIv(ex)) return null;
+  const c = ivCfg(ex), segs = ivSegs(c), el = (Date.now() - iv.t0) / 1000;
+  let t = 0;
+  for (let i = 0; i < segs.length; i++) { if (el < t + segs[i].d) return { c, segs, i, seg: segs[i], left: t + segs[i].d - el, el }; t += segs[i].d; }
+  return { c, segs, done: true, el, total: t };
+}
+function ivTick(a) {
+  const st = ivState(a);
+  if (!st) { a.iv = null; keepAwake(false); save(); render(); return; }
+  if (st.done) { // 마지막 운동까지 끝남 → 세트 자동 완료(그 뒤는 기존 세트 간 휴식 타이머)
+    const iv = a.iv; a.iv = null; keepAwake(false);
+    if (st.el - st.total > 120) toast('타이머가 끝난 지 오래돼 세트를 완료 처리하지 않았어요');
+    else { a.ci = iv.ci; a.si = iv.si; doneSet(a); beep(); }
+    save(); render(); return;
+  }
+  if (st.i !== a.iv.ph) { // 운동 ↔ 휴식이 바뀜
+    a.iv.ph = st.i; if (st.seg.k === 'work') beep(1100, 1); else beep(660, 2); render(); return;
+  }
+  const t = document.getElementById('ivTm'); if (t) t.textContent = Math.ceil(st.left);
+}
 function tick() {
-  const a = S && S.active; if (!a) return;
+  const a = S && S.active;
+  if (!(a && a.iv) && wake) keepAwake(false); // 인터벌이 끝났거나 운동이 끝났으면 화면 켜짐 해제
+  if (!a) return;
+  if (a.iv) ivTick(a);
   const el = document.getElementById('wElapsed'); if (el) el.textContent = fmtClock(Date.now() - a.start);
   if (a.restEnd) {
     const left = a.restEnd - Date.now();
@@ -584,7 +653,7 @@ function settingsView() {
       <div class="hint">참고 앱 기준의 1~6일차 운동 계획(세트·무게·횟수)을 다시 넣습니다. 지금 입력된 1~6일차 플랜은 <b>모두 덮어씁니다</b>.</div>
       <button class="btn block" style="margin-top:10px" data-a="applyPlans">덮어쓰기</button></div>
     <button class="btn danger block" style="margin-top:18px" data-a="reset">모든 데이터 초기화</button>
-    <div class="hint" style="text-align:center;margin-top:16px">운동기록 · 빌드 v14 · 개인용</div><div class="pad-bottom" style="height:30px"></div></div>`;
+    <div class="hint" style="text-align:center;margin-top:16px">운동기록 · 빌드 v15 · 개인용</div><div class="pad-bottom" style="height:30px"></div></div>`;
 }
 
 // ───────────────────────── 시트(모달)
@@ -602,7 +671,8 @@ function sheetView() {
     inner = `<h3>${esc(exName(it.exId))}</h3><div class="row">
       <div><label>세트</label><input id="fSets" inputmode="numeric" value="${it.sets}"></div>
       ${isBw(ex) ? '' : `<div><label>무게(${unitOf(ex)})</label><input id="fKg" inputmode="decimal" value="${kgText(it.kg)}"></div>`}
-      <div><label>${isTime(ex) ? '시간(초)' : '횟수'}</label><input id="fReps" inputmode="numeric" value="${it.reps}"></div></div>
+      ${isIv(ex) ? '' : `<div><label>${isTime(ex) ? '시간(초)' : '횟수'}</label><input id="fReps" inputmode="numeric" value="${it.reps}"></div>`}</div>
+      ${isIv(ex) ? `<div class="hint" style="margin-top:10px">${esc(ivText(ivCfg(ex)))} = 1세트 (${fmtDur(ivTotalSec(ivCfg(ex)))}). 시간 설정은 운동 상세의 ✎에서 바꿀 수 있어요.</div>` : ''}
       ${isBw(ex) ? '' : `<label>무게 단위</label><div class="seg"><button class="${exUnit(ex) === 'kg' ? 'on' : ''}" data-a="itemUnit" data-v="kg">kg</button><button class="${exUnit(ex) === 'lb' ? 'on' : ''}" data-a="itemUnit" data-v="lb">lbs</button></div>
       <div class="hint" style="margin-top:6px">단위를 바꾸면 이 운동의 플랜 무게가 같은 무게로 환산돼요. 과거 기록은 기록 당시 단위 그대로 유지돼요.</div>`}
       <div class="row" style="margin-top:18px"><button class="btn danger" data-a="delItem" data-i="${s.i}">플랜에서 제거</button><button class="btn primary" data-a="saveItem">저장</button></div>`;
@@ -621,6 +691,10 @@ function sheetView() {
       <label class="chk"><input type="checkbox" id="eDb" ${ex && ex.db ? 'checked' : ''}> 덤벨을 양손에 하나씩 듭니다 (화면에 '덤벨 한 개당', 볼륨 ×2)</label>
       <label class="chk"><input type="checkbox" id="eBw" ${ex && ex.bw ? 'checked' : ''}> 맨몸 운동 (무게를 입력하지 않음)</label>
       <label class="chk"><input type="checkbox" id="eTime" ${ex && ex.mode === 'time' ? 'checked' : ''}> 시간(초)으로 기록하는 운동</label>
+      ${ex && ex.iv ? `<label>인터벌 타이머 (초 · 1세트 = 운동 × 반복, 사이사이 휴식)</label><div class="row">
+        <div><label>운동</label><input id="eIvW" inputmode="numeric" value="${ex.iv.work}"></div>
+        <div><label>휴식</label><input id="eIvR" inputmode="numeric" value="${ex.iv.rest}"></div>
+        <div><label>반복</label><input id="eIvN" inputmode="numeric" value="${ex.iv.rounds}"></div></div>` : ''}
       <div class="row" style="margin-top:18px">${ex ? '<button class="btn danger" data-a="delEx">삭제</button>' : ''}<button class="btn primary" data-a="saveEx">저장</button></div>`;
   } else if (s.t === 'memo') {
     const ex = exById(s.id); if (!ex) return '';
@@ -677,7 +751,7 @@ document.addEventListener('click', ev => {
       const it = d.items[U.sheet.i];
       it.sets = Math.max(1, Math.min(20, Math.round(num(document.getElementById('fSets').value)) || 1));
       const kgEl = document.getElementById('fKg'); if (kgEl) it.kg = num(kgEl.value); // 맨몸·시간 운동은 무게 칸이 없음
-      it.reps = Math.max(1, Math.round(num(document.getElementById('fReps').value)) || 1);
+      const rEl = document.getElementById('fReps'); if (rEl) it.reps = Math.max(1, Math.round(num(rEl.value)) || 1); // 인터벌 운동은 횟수 칸이 없음
       U.sheet = null; save(); break;
     }
     case 'closeSheet': U.sheet = null; break;
@@ -747,18 +821,21 @@ document.addEventListener('click', ev => {
     case 'resume': U.stack.push({ t: 'workout' }); break;
     case 'wSetDone': { // 세트 완료 → (마지막 세트가 아니면) 휴식 자동 시작, 마지막 세트면 바로 다음 운동
       const a = S.active, e = a.entries[a.ci]; if (!e || a.restEnd) break;
-      e.sets[a.si].done = true;
-      try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (er) { /* ignore */ }
-      if (a.si < e.sets.length - 1) a.restEnd = Date.now() + S.settings.rest * 1000; else advance(a);
+      a.iv = null; unlockAudio(); doneSet(a);
       save(); break;
     }
+    case 'ivStart': { // 인터벌 시작
+      const a = S.active, ex = a && exById(a.entries[a.ci] && a.entries[a.ci].exId); if (!a || !isIv(ex) || a.restEnd || a.iv) break;
+      a.iv = { t0: Date.now(), ci: a.ci, si: a.si, ph: -1 }; unlockAudio(); keepAwake(true); beep(1100, 1); save(); break;
+    }
+    case 'ivStop': if (S.active && S.active.iv && confirm('타이머를 중지할까요?\n이 세트는 완료 처리되지 않습니다.')) { S.active.iv = null; keepAwake(false); save(); } break;
     case 'wRest': { const a = S.active; if (a && !a.restEnd) { a.restEnd = Date.now() + S.settings.rest * 1000; save(); } break; } // 세트를 마치지 않고 휴식만 시작
-    case 'wPick': { const a = S.active; if (a && !a.restEnd) a.si = +el.dataset.s; break; }
+    case 'wPick': { const a = S.active; if (a && !a.restEnd) { a.si = +el.dataset.s; a.iv = null; } break; }
     case 'wEx': { const a = S.active; gotoEx(a, a.ci + (+v)); save(); break; }
     case 'wGo': gotoEx(S.active, +el.dataset.w); U.sheet = null; save(); break;
     case 'wList': U.sheet = { t: 'wlist' }; break;
     case 'wPrev': { // 이전 세트로 되돌리고 완료 표시를 취소
-      const a = S.active; a.restEnd = null;
+      const a = S.active; a.restEnd = null; a.iv = null;
       if (a.ci >= a.entries.length) { a.ci = a.entries.length - 1; a.si = a.entries[a.ci].sets.length - 1; }
       else if (a.si > 0) a.si--;
       else if (a.ci > 0) { a.ci--; a.si = a.entries[a.ci].sets.length - 1; }
@@ -812,6 +889,7 @@ function saveEx() {
   if (s.id) {
     const ex = exById(s.id); Object.assign(ex, { name, part, guide }, opt);
     const conv = document.getElementById('eConv'); setExUnit(s.id, newUnit, !conv || conv.checked);
+    if (ex.iv && document.getElementById('eIvW')) ex.iv = { work: Math.max(1, Math.round(num(document.getElementById('eIvW').value)) || 30), rest: Math.max(0, Math.round(num(document.getElementById('eIvR').value))), rounds: Math.max(1, Math.round(num(document.getElementById('eIvN').value)) || 4) };
     U.sheet = null; save(); render(); return;
   }
   const ex = { id: 'c-' + uid(), name, part, guide, memos: [], photos: [], ...opt }; if (newUnit === 'lb') ex.unit = 'lb'; S.exercises.push(ex);
@@ -880,9 +958,10 @@ function ensureDefaultExercises(s) {
   let n = 0;
   DEFAULT_EXERCISES.forEach(d => {
     const ex = s.exercises.find(e => e.id === d.id);
-    if (!ex) { s.exercises.push({ ...d, memos: [], photos: [] }); n++; return; }
+    if (!ex) { s.exercises.push(cloneEx(d)); n++; return; }
     const rn = EX_RENAMES[d.id]; if (rn && ex.name === rn[0]) ex.name = rn[1];
     ['db', 'unit', 'mode', 'bw'].forEach(k => { if (d[k] !== undefined && ex[k] === undefined) ex[k] = d[k]; });
+    if (d.iv && !ex.iv) ex.iv = { ...d.iv };
   });
   return n;
 }
@@ -905,6 +984,9 @@ function migrate(s) {
       const e = s.exercises.find(x => x.id === id); if (!e) return;
       DEFAULT_MEMOS[id].forEach(m => { if (!e.memos.includes(m)) e.memos.push(m); });
     });
+  }
+  if (from < 13) { // 코어 운동을 2일차·5일차 플랜 끝에 추가(이미 있으면 건너뜀)
+    [1, 4].forEach(k => { const p = s.plan[k]; if (p && !p.items.some(i => i.exId === 'core-interval')) p.items.push({ uid: uid(), exId: 'core-interval', sets: 2, kg: 0, reps: 120 }); });
   }
   s.mig = MIG;
 }
