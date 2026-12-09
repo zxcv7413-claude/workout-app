@@ -44,6 +44,10 @@ const lines = s => String(s || '').split('\n').map(x => x.trim()).filter(Boolean
 const hms = s => `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s % 3600 / 60))}:${pad(s % 60)}`;
 const LB = 0.45359237; // 1lb = 0.45359237kg
 const unitOf = ex => (ex && ex.unit === 'lb' ? 'lbs' : 'kg');
+const exUnit = ex => (ex && ex.unit === 'lb' ? 'lb' : 'kg');        // 운동의 현재 단위 코드 ('kg' | 'lb')
+const entryCode = e => (e && e.unit === 'lb' ? 'lb' : 'kg');         // 기록 한 건의 단위 코드 (단위 표시가 없던 옛 기록은 kg)
+// 무게 환산 (소수 첫째 자리까지). 같은 단위면 숫자만 돌려줍니다.
+const toUnit = (v, from, to) => { const n = num(v); if (from === to) return n; return Math.round((to === 'lb' ? n / LB : n * LB) * 10) / 10; };
 const isTime = ex => !!(ex && ex.mode === 'time'); // 초 단위 운동(플랭크 등)
 const isBw = ex => !!(ex && (ex.bw || ex.mode === 'time')); // 무게를 입력하지 않는 운동
 function toast(msg) {
@@ -149,9 +153,29 @@ function itemText(it, ex) {
   return `${it.sets}세트 X ${kgText(it.kg)}${unitOf(ex)} X ${it.reps}회`;
 }
 const estMin = items => Math.round(items.reduce((a, i) => a + i.sets * (40 + S.settings.rest), 0) / 60);
+// 무게 한 개(플랜 항목·진행 중 세트)를 환산. 환산 직후 원래 단위로 되돌리면(값을 고치지 않았다면) 반올림 오차 없이 원래 값으로 복원합니다.
+function convWeight(o, from, to) {
+  const alt = o.kgAlt;
+  if (alt && alt.u === to && num(o.kg) === alt.c) { o.kg = alt.v; delete o.kgAlt; return; }
+  const old = num(o.kg), nv = toUnit(old, from, to);
+  o.kg = nv; o.kgAlt = { u: from, v: old, c: nv };
+}
+// 운동의 무게 단위를 바꿉니다. convert=true면 이 운동의 플랜(모든 일차)과 진행 중인 운동의 무게도 같은 무게로 환산합니다.
+// 과거 운동 기록은 기록마다 단위가 저장돼 있어서 건드리지 않습니다. 바뀌었으면 true.
+function setExUnit(exId, to, convert) {
+  const ex = exById(exId); if (!ex) return false;
+  const from = exUnit(ex); to = to === 'lb' ? 'lb' : 'kg';
+  if (from === to) return false;
+  if (convert && !isBw(ex)) {
+    S.plan.forEach(d => d.items.forEach(it => { if (it.exId === exId) convWeight(it, from, to); }));
+    if (S.active) S.active.entries.forEach(e => { if (e.exId === exId) e.sets.forEach(st => convWeight(st, from, to)); });
+  }
+  if (to === 'lb') ex.unit = 'lb'; else delete ex.unit;
+  return true;
+}
 function defaultsFor(exId) {
   const l = logsFor(exId)[0];
-  if (l) { const s = l.entry.sets[l.entry.sets.length - 1]; return { sets: l.entry.sets.length, kg: s.kg, reps: s.reps }; }
+  if (l) { const s = l.entry.sets[l.entry.sets.length - 1]; return { sets: l.entry.sets.length, kg: toUnit(s.kg, entryCode(l.entry), exUnit(exById(exId))), reps: s.reps }; }
   return { sets: 3, kg: 0, reps: isTime(exById(exId)) ? 40 : 10 };
 }
 // 직전 기록(같은 번호 세트, 없으면 마지막 세트)의 무게/횟수와 날짜
@@ -353,14 +377,15 @@ function setRows(a, e, ex) {
     }
     let prev = '';
     if (p) { // 직전에 운동할 때의 무게(또는 횟수)와 날짜
-      const pt = time ? `${p.st.reps}초` : bw ? `${p.st.reps}회` : `${kgText(p.st.kg)}${entryUnit(p.entry)}`;
+      const pt = time ? `${p.st.reps}초` : bw ? `${p.st.reps}회` : `${kgText(toUnit(p.st.kg, entryCode(p.entry), exUnit(ex)))}${unit}`; // 단위가 달랐으면 현재 단위로 환산
       prev = `<span class="prev">직전 ${esc(pt)}<br>${fmtShort(p.t)}</span>`;
     }
-    const wIn = `<input inputmode="decimal" value="${esc(kgText(num(s.kg)))}" data-w="${a.ci}" data-s="${i}" data-f="kg">`;
+    const wTxt = kgText(num(s.kg)), wW = Math.max(62, wTxt.length * 16 + 10); // 소수점이 있는 값(165.3 등)이 잘리지 않게 값 길이에 맞춰 칸 너비 조절
+    const wIn = `<input inputmode="decimal" value="${esc(wTxt)}" style="width:${wW}px" data-w="${a.ci}" data-s="${i}" data-f="kg">`;
     const rIn = `<input inputmode="numeric" value="${esc(s.reps)}" data-w="${a.ci}" data-s="${i}" data-f="reps">`;
     const mid = time ? `<span class="fld">${rIn}<span class="u">초</span></span>${prev}`
       : bw ? `<span class="fld">${rIn}<span class="u">회</span></span>${prev}`
-      : `<span class="fld">${wIn}<span class="u">${unit}</span>${ex && ex.db ? '<span class="dbn">덤벨 한 개당</span>' : ''}</span>${prev}<span class="slash">/</span><span class="fld">${rIn}<span class="u">회</span></span>`;
+      : `<span class="fld wf">${wIn}<button class="u ubtn" data-a="wUnit" data-id="${esc(ex.id)}" aria-label="단위 변경 (kg/lbs)">${unit}⇄</button>${ex && ex.db ? '<span class="dbn">덤벨 한 개당</span>' : ''}</span>${prev}<span class="slash">/</span><span class="fld">${rIn}<span class="u">회</span></span>`;
     return `<div class="${cls}"><span class="sn">${i + 1}세트</span><div class="sv">${mid}</div></div>`;
   }).join('');
 }
@@ -460,8 +485,10 @@ function anaView(s) {
   if (!ex) return topbar(backBtn, '기록 및 분석') + '<div class="empty">삭제된 운동입니다.</div>';
   const logs = logsFor(ex.id); // 최신순
   const time = isTime(ex), unit = unitOf(ex);
-  const rows = logs.map(x => ({ t: x.log.start, vol: entryVol(x.entry), w: maxKg(x.entry.sets), rm: est1rm(x.entry), r: maxReps(x.entry),
-    tot: x.entry.sets.reduce((a, st) => a + num(st.reps), 0) }));
+  const cu = exUnit(ex);
+  const rows = logs.map(x => { const k = entryCode(x.entry) === cu ? 1 : (cu === 'lb' ? 1 / LB : LB); // 기록 당시 단위 → 현재 단위
+    return { t: x.log.start, vol: entryVol(x.entry), w: maxKg(x.entry.sets) * k, rm: est1rm(x.entry) * k, r: maxReps(x.entry),
+      tot: x.entry.sets.reduce((a, st) => a + num(st.reps), 0) }; });
   const hasW = rows.some(r => r.w > 0);
   const mk = (title, key, suf, dec, o = {}) => {
     const cur = rows[0][key], prev = rows[1] ? rows[1][key] : undefined, k = Math.min(5, rows.length);
@@ -547,6 +574,9 @@ function settingsView() {
     <div class="card"><div style="font-weight:700;margin-bottom:6px">계정 · 동기화</div><div class="hint" id="storeInfo">계정: ${esc(AUTH.user ? AUTH.user.email : '-')}<br>기록 ${S.logs.length}회 · 운동 ${S.exercises.length}개</div>
       <button class="btn block" style="margin-top:10px" data-a="logout">로그아웃</button></div>
     <div class="card"><div style="font-weight:700;margin-bottom:6px">화면 진단</div><div class="hint">${diagText()}</div></div>
+    <div class="card"><div style="font-weight:700;margin-bottom:6px">무게 단위 일괄 변경</div>
+      <div class="hint">무게를 입력하는 모든 운동의 단위를 한 번에 바꿉니다. 플랜·진행 중 운동의 무게는 환산되고, 과거 기록은 기록 당시 단위 그대로 유지됩니다. 운동마다 따로 바꾸려면 플랜의 ⋯ 또는 운동 화면의 단위(kg ⇄)를 누르세요.</div>
+      <div class="row" style="margin-top:10px"><button class="btn" data-a="allUnit" data-v="kg">모두 kg</button><button class="btn" data-a="allUnit" data-v="lb">모두 lbs</button></div></div>
     <div class="card"><div style="font-weight:700;margin-bottom:6px">기본 가이드 복원</div>
       <div class="hint">기본 운동 목록에서 빠진 항목을 다시 추가합니다. 수정한 가이드·메모는 유지됩니다.</div>
       <button class="btn block" style="margin-top:10px" data-a="restoreDefaults">복원</button></div>
@@ -554,7 +584,7 @@ function settingsView() {
       <div class="hint">참고 앱 기준의 1~6일차 운동 계획(세트·무게·횟수)을 다시 넣습니다. 지금 입력된 1~6일차 플랜은 <b>모두 덮어씁니다</b>.</div>
       <button class="btn block" style="margin-top:10px" data-a="applyPlans">덮어쓰기</button></div>
     <button class="btn danger block" style="margin-top:18px" data-a="reset">모든 데이터 초기화</button>
-    <div class="hint" style="text-align:center;margin-top:16px">운동기록 · 빌드 v13 · 개인용</div><div class="pad-bottom" style="height:30px"></div></div>`;
+    <div class="hint" style="text-align:center;margin-top:16px">운동기록 · 빌드 v14 · 개인용</div><div class="pad-bottom" style="height:30px"></div></div>`;
 }
 
 // ───────────────────────── 시트(모달)
@@ -573,6 +603,8 @@ function sheetView() {
       <div><label>세트</label><input id="fSets" inputmode="numeric" value="${it.sets}"></div>
       ${isBw(ex) ? '' : `<div><label>무게(${unitOf(ex)})</label><input id="fKg" inputmode="decimal" value="${kgText(it.kg)}"></div>`}
       <div><label>${isTime(ex) ? '시간(초)' : '횟수'}</label><input id="fReps" inputmode="numeric" value="${it.reps}"></div></div>
+      ${isBw(ex) ? '' : `<label>무게 단위</label><div class="seg"><button class="${exUnit(ex) === 'kg' ? 'on' : ''}" data-a="itemUnit" data-v="kg">kg</button><button class="${exUnit(ex) === 'lb' ? 'on' : ''}" data-a="itemUnit" data-v="lb">lbs</button></div>
+      <div class="hint" style="margin-top:6px">단위를 바꾸면 이 운동의 플랜 무게가 같은 무게로 환산돼요. 과거 기록은 기록 당시 단위 그대로 유지돼요.</div>`}
       <div class="row" style="margin-top:18px"><button class="btn danger" data-a="delItem" data-i="${s.i}">플랜에서 제거</button><button class="btn primary" data-a="saveItem">저장</button></div>`;
   } else if (s.t === 'editEx') {
     const ex = s.id ? exById(s.id) : null; const gd = (ex && ex.guide) || {};
@@ -585,6 +617,7 @@ function sheetView() {
       <label>호흡법</label><input id="eBreath" value="${esc(gd.breath || '')}">
       <label>주의사항</label><textarea id="eCaution">${esc((gd.caution || []).join('\n'))}</textarea>
       <label>무게 단위</label><select id="eUnit"><option value="kg" ${ex && ex.unit === 'lb' ? '' : 'selected'}>kg</option><option value="lb" ${ex && ex.unit === 'lb' ? 'selected' : ''}>lbs (파운드)</option></select>
+      ${ex ? '<label class="chk"><input type="checkbox" id="eConv" checked> 단위를 바꾸면 플랜·진행 중 운동의 무게도 환산</label>' : ''}
       <label class="chk"><input type="checkbox" id="eDb" ${ex && ex.db ? 'checked' : ''}> 덤벨을 양손에 하나씩 듭니다 (화면에 '덤벨 한 개당', 볼륨 ×2)</label>
       <label class="chk"><input type="checkbox" id="eBw" ${ex && ex.bw ? 'checked' : ''}> 맨몸 운동 (무게를 입력하지 않음)</label>
       <label class="chk"><input type="checkbox" id="eTime" ${ex && ex.mode === 'time' ? 'checked' : ''}> 시간(초)으로 기록하는 운동</label>
@@ -685,6 +718,30 @@ document.addEventListener('click', ev => {
     case 'exTab': topEx().tab = v; break;
     case 'exSub': topEx().sub = v; break;
     case 'exMetric': topEx().metric = v; break;
+    case 'itemUnit': { // 플랜 항목 시트: 입력 중인 값을 먼저 반영한 뒤 단위 전환(+무게 환산)
+      const it = S.plan[U.sheet.day].items[U.sheet.i], ex = it && exById(it.exId); if (!ex) break;
+      const val = k => { const e = document.getElementById(k); return e ? e.value : null; };
+      if (val('fSets') !== null) it.sets = Math.max(1, Math.min(20, Math.round(num(val('fSets'))) || 1));
+      if (val('fKg') !== null) it.kg = num(val('fKg'));
+      if (val('fReps') !== null) it.reps = Math.max(1, Math.round(num(val('fReps'))) || 1);
+      if (setExUnit(it.exId, v, true)) { save(); toast(`${ex.name}: ${v === 'lb' ? 'lbs' : 'kg'}로 바꾸고 무게를 환산했어요`); }
+      break;
+    }
+    case 'wUnit': { // 운동 진행 화면: 단위 글자를 누르면 kg ⇄ lbs
+      const ex = exById(id); if (!ex || !S.active) break;
+      const to = exUnit(ex) === 'kg' ? 'lb' : 'kg';
+      if (setExUnit(id, to, true)) { save(); toast(`${to === 'lb' ? 'kg → lbs' : 'lbs → kg'} (무게를 환산했어요)`); }
+      break;
+    }
+    case 'allUnit': { // 설정: 무게를 입력하는 모든 운동의 단위를 한 번에 변경
+      const to = v === 'lb' ? 'lb' : 'kg', label = to === 'lb' ? 'lbs' : 'kg';
+      const targets = S.exercises.filter(e => !isBw(e) && exUnit(e) !== to);
+      if (!targets.length) { toast(`이미 모든 운동이 ${label}예요`); break; }
+      if (confirm(`무게를 입력하는 운동 ${targets.length}개의 단위를 ${label}로 바꿉니다.\n플랜과 진행 중 운동의 무게는 환산되고, 과거 기록은 기록 당시 단위 그대로 유지됩니다. 계속할까요?`)) {
+        targets.forEach(e => setExUnit(e.id, to, true)); save(); toast(`${targets.length}개 운동을 ${label}로 바꿨어요`);
+      }
+      break;
+    }
     case 'libPart': U.libPart = v; break;
     case 'start': startWorkout(); return;
     case 'resume': U.stack.push({ t: 'workout' }); break;
@@ -749,10 +806,15 @@ function saveEx() {
     caution: lines(document.getElementById('eCaution').value),
   };
   const part = document.getElementById('ePart').value; const s = U.sheet;
-  const opt = { unit: document.getElementById('eUnit').value === 'lb' ? 'lb' : undefined, db: document.getElementById('eDb').checked || undefined,
+  const newUnit = document.getElementById('eUnit').value === 'lb' ? 'lb' : 'kg';
+  const opt = { db: document.getElementById('eDb').checked || undefined,
     bw: document.getElementById('eBw').checked || undefined, mode: document.getElementById('eTime').checked ? 'time' : undefined };
-  if (s.id) { const ex = exById(s.id); Object.assign(ex, { name, part, guide }, opt); U.sheet = null; save(); render(); return; }
-  const ex = { id: 'c-' + uid(), name, part, guide, memos: [], photos: [], ...opt }; S.exercises.push(ex);
+  if (s.id) {
+    const ex = exById(s.id); Object.assign(ex, { name, part, guide }, opt);
+    const conv = document.getElementById('eConv'); setExUnit(s.id, newUnit, !conv || conv.checked);
+    U.sheet = null; save(); render(); return;
+  }
+  const ex = { id: 'c-' + uid(), name, part, guide, memos: [], photos: [], ...opt }; if (newUnit === 'lb') ex.unit = 'lb'; S.exercises.push(ex);
   if (s.forTarget) { U.sheet = { ctx: s.forTarget }; addToTarget(ex.id); return; }
   U.sheet = null; save(); render();
 }

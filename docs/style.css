@@ -188,3 +188,11 @@ label.chk input { width: 20px; height: 20px; flex: none; }
 .a-avg b { font-size: 26px; font-variant-numeric: tabular-nums; }
 .a-avg small { font-size: 13px; color: var(--sub); margin-left: 3px; }
 .a-avg span { font-size: 13px; color: var(--sub); }
+
+/* 무게 단위 전환 (kg | lbs) */
+.seg { display: flex; gap: 4px; background: var(--card2); border-radius: 12px; padding: 4px; }
+.seg button { flex: 1; padding: 10px 0; border-radius: 9px; color: var(--sub); font-weight: 700; font-size: 16px; }
+.seg button.on { background: var(--accent); color: #05231c; }
+.srow .ubtn { border: 1px solid var(--line); border-radius: 8px; padding: 2px 6px; font-size: 13px; color: var(--accent); background: var(--card2); white-space: nowrap; }
+.srow .fld.wf { flex-wrap: nowrap; }
+.srow .ubtn:active { opacity: .7; }
